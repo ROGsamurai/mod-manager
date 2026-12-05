@@ -1,3 +1,8 @@
+Version 2.1.3
+FIXED
+- EPL .json Editor: after choosing to discard unsaved changes (opening another file or scanning with unsaved edits), no box took typing until the manager was minimised and shown again. The question is now asked inside the manager with Keep editing and Discard buttons, instead of a Windows dialog that took keyboard focus away from the page
+- EPL .json Editor: Discard now also clears what was typed into number boxes, so a box that was emptied goes back to its saved value
+
 Version 2.1.2
 NEW
 - EPL .json Editor, a new tab in the sidebar. Scan game folder finds every Enhanced Prefab Loader .json file (inside folders ending in "_prefabloader" under BepInEx) and lists them by mod. Each file opens with plain labels and short explanations instead of raw JSON: products (prices, unlock levels, market price range, pack odds per card slot with live percentages), decorations, card sets (set prices, and every card's name, rarity, border and foil in one table) and the shop app. Fields that link entries to models, textures or other entries are read-only until "Show all fields" is opened, and are marked. Numbers are checked as you type, and Save is blocked while one is not valid
