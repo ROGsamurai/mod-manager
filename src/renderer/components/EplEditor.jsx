@@ -663,12 +663,17 @@ export default function EplEditor({ notify, gameFound = true }) {
     return () => window.removeEventListener('focus', onFocus);
   }, [gameFound]);
 
-  const confirmLeave = () => !dirty || window.confirm(t('You have unsaved changes. Discard them?'));
-  const open = async (f) => {
-    if (sel?.path === f.path || !confirmLeave()) return;
+  // Asked in the page, not with window.confirm: in Electron a native confirm
+  // dialog leaves the page without keyboard focus, so no box takes typing
+  // until the window is switched away from and back.
+  const [leaveAsk, setLeaveAsk] = useState(null);
+  const [formKey, setFormKey] = useState(0);
+  const confirmLeave = run => { if (!dirty) run(); else setLeaveAsk(() => run); };
+  const open = (f) => { if (sel?.path !== f.path) confirmLeave(() => openFile(f)); };
+  const openFile = async (f) => {
     const r = await window.api.eplRead(f.path);
     if (!r?.success) { notify(r?.error || t('Could not read this file'), 'error'); return; }
-    setSel(r.info || f); setOrig(r.data); setData(r.data); setDirty(false); setInvalid({}); setOpenIdx({}); setQ(''); setConfirmRestore(false);
+    setSel(r.info || f); setOrig(r.data); setData(r.data); setDirty(false); setInvalid({}); setOpenIdx({}); setQ(''); setConfirmRestore(false); setFormKey(k => k + 1);
     const first = SECTIONS.find(s => Array.isArray(r.data[s.key]) && r.data[s.key].length);
     setTab(first ? first.key : 'settings');
   };
@@ -694,7 +699,7 @@ export default function EplEditor({ notify, gameFound = true }) {
       notify(r.bridge?.changed ? `${savedMsg} ${t('RTCGO Manager Bridge was added to the game so Reset prices in game works. Restart the game to load it.')}` : savedMsg, 'success', r.bridge?.changed ? 8000 : 5000);
     } finally { setBusy(null); }
   };
-  const discard = () => { setData(orig); setDirty(false); setInvalid({}); };
+  const discard = () => { setData(orig); setDirty(false); setInvalid({}); setFormKey(k => k + 1); };
   const restore = async () => {
     setBusy('restore');
     try {
@@ -742,6 +747,19 @@ export default function EplEditor({ notify, gameFound = true }) {
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+      {leaveAsk && (
+        <div onClick={() => setLeaveAsk(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+          <div className="card" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}
+            onKeyDown={e => { if (e.key === 'Escape') setLeaveAsk(null); }}
+            style={{ padding: 20, maxWidth: 420, width: '100%', display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ fontSize: 14, color: 'var(--text)' }}>{t('You have unsaved changes. Discard them?')}</div>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-ghost" autoFocus onClick={() => setLeaveAsk(null)}>{t('Keep editing')}</button>
+              <button type="button" className="btn btn-danger" onClick={() => { const run = leaveAsk; setLeaveAsk(null); setDirty(false); run(); }}>{t('Discard')}</button>
+            </div>
+          </div>
+        </div>
+      )}
       <div style={{ padding: '24px 24px 16px', flexShrink: 0, display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
         <div style={{ minWidth: 0 }}>
           <h1 className="page-title">{t('EPL .json Editor')}</h1>
@@ -753,7 +771,7 @@ export default function EplEditor({ notify, gameFound = true }) {
             {t('Reset prices in game')}
             {editedBundles.length > 0 && <span className="pill pill-accent" style={{ fontSize: 11, padding: '0 7px' }}>{editedBundles.length}</span>}
           </button>
-          <button type="button" className="btn btn-ghost" onClick={() => confirmLeave() && scan()} disabled={scanning || !gameFound}>
+          <button type="button" className="btn btn-ghost" onClick={() => confirmLeave(() => scan())} disabled={scanning || !gameFound}>
             {scanning && <span className="spinner" style={{ width: 13, height: 13 }} />}{t('Scan game folder')}
           </button>
         </div>
@@ -909,7 +927,7 @@ export default function EplEditor({ notify, gameFound = true }) {
                 </div>
               </div>
 
-              <div style={{ flex: 1, overflowY: 'auto', padding: '16px 22px 24px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div key={formKey} style={{ flex: 1, overflowY: 'auto', padding: '16px 22px 24px', display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {tab === 'settings' ? (
                   <div className="card" style={{ padding: 16, flexShrink: 0 }}>
                     <div style={{ fontSize: 12.5, color: 'var(--text-3)', marginBottom: 12 }}>{t('Settings for the whole pack. Most of these are for the mod author.')}</div>
