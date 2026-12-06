@@ -293,6 +293,7 @@ class ModManager {
   _migrateModData() {
     let changed = false;
     const migrationVersion = store.get('migrationVersion', 0);
+    const repaired = new Set();
 
     for (const [id, mod] of this.mods) {
       // Names that kept a build tag with an embedded version ("TextureReplacer
@@ -315,9 +316,38 @@ class ModManager {
         // suffix) was never parsed: replace it. This also repairs mods
         // installed while the parser missed a download-hash form.
         const rawBase = mod.filename.replace(/\.(zip|rar|7z)$/i, '');
-        if (parsed.name && (mod.name === rawBase || mod.name === this._stripDuplicateSuffix(rawBase))) {
-          mod.name = parsed.name; changed = true;
+        const unparsedName = parsed.name && (mod.name === rawBase || mod.name === this._stripDuplicateSuffix(rawBase));
+        // Also an earlier parse that stopped at the version ("Upgrades 867
+        // 1.0.6U" when a letter-suffixed version was not recognised).
+        const halfParsed = parsed.name && parsed.version && parsed.name !== mod.name
+          && mod.name.toLowerCase().startsWith(parsed.name.toLowerCase() + ' ')
+          && /^\s*(\d+\s+)?v?\d+(\.\d+)+[A-Za-z]{0,3}\s*$/.test(mod.name.slice(parsed.name.length));
+        if (unparsedName || halfParsed) {
+          console.log(`[mods] repaired name "${mod.name}" -> "${parsed.name}" (${parsed.version || 'no version'})`);
+          mod.name = parsed.name; changed = true; repaired.add(id);
+          if (!mod.nexusId && parsed.modId) mod.nexusId = parsed.modId;
         }
+      }
+    }
+
+    // A repaired mod was installed next to the older version of itself instead
+    // of replacing it (the name did not match). Fold the older entry into it so
+    // there is one mod with the newer version that owns every file on disk.
+    for (const id of repaired) {
+      const mod = this.mods.get(id);
+      if (!mod) continue;
+      for (const [otherId, other] of [...this.mods]) {
+        if (otherId === id || other.name.toLowerCase() !== mod.name.toLowerCase()) continue;
+        if (other.nexusId && mod.nexusId && Number(other.nexusId) !== Number(mod.nexusId)) continue;
+        if ((other.targetKey || '') !== (mod.targetKey || '') || path.resolve(other.extractTo || '') !== path.resolve(mod.extractTo || '')) continue;
+        const [keep, drop] = (Date.parse(other.installedAt || '') || 0) > (Date.parse(mod.installedAt || '') || 0) ? [other, mod] : [mod, other];
+        const seen = new Set((keep.files || []).map(f => f.toLowerCase()));
+        keep.files = [...(keep.files || []), ...(drop.files || []).filter(f => !seen.has(f.toLowerCase()))];
+        keep.fileCount = keep.files.length;
+        this.mods.delete(drop === mod ? id : otherId);
+        console.log(`[mods] merged older "${drop.name}" ${drop.version || ''} into ${keep.version || ''}`);
+        changed = true;
+        if (drop === mod) break;
       }
     }
 
@@ -1445,8 +1475,10 @@ class ModManager {
 
   /** Compare two version strings. Returns 1 if a > b, -1 if a < b, 0 if equal */
   _compareVersions(a, b) {
-    const pa = String(a).split('.').map(Number);
-    const pb = String(b).split('.').map(Number);
+    // Numbers only, so a letter suffix ("1.0.6U") still compares as 1.0.6
+    // instead of the "6U" part turning into 0.
+    const pa = (String(a).match(/\d+/g) || []).map(Number);
+    const pb = (String(b).match(/\d+/g) || []).map(Number);
     for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
       const na = pa[i] || 0, nb = pb[i] || 0;
       if (na > nb) return 1;
@@ -1718,7 +1750,8 @@ class ModManager {
     // capital, so requiring a digit OR an internal capital strips real hashes
     // without eating ordinary name words that follow a number.
     const isHashTok = (tk) => !!tk && tk.length >= 8 && tk.length <= 16 && /^[A-Za-z0-9]+$/.test(tk) && (/\d/.test(tk) || /[a-z].*[A-Z]/.test(tk));
-    const isVerTok  = (tk) => !!tk && /^\d+(\.\d+)+$/.test(tk);                        // dotted version, e.g. 1.0.5
+    // A short letter suffix is part of the version: Nexus shows Upgrades as "1.0.6U".
+    const isVerTok  = (tk) => !!tk && /^\d+(\.\d+)+[A-Za-z]{0,3}$/.test(tk);           // dotted version, e.g. 1.0.5 or 1.0.6U
     const isIntTok  = (tk) => !!tk && /^\d+$/.test(tk);                               // mod ID / bare number
     const isTsTok   = (tk) => !!tk && /^\d{4}-\d{2}-\d{2}(t[\dhms.:\-]*z?)?$/i.test(tk); // 2026-07-07 or 2026-07-07T22-24Z
     const isMetaTok = (tk) => isVerTok(tk) || isIntTok(tk) || isTsTok(tk);

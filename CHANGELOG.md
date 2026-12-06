@@ -1,3 +1,8 @@
+Version 2.1.4
+FIXED
+- A mod installed or reinstalled after the launch update check now shows Update Available straight away. The check's answer was tied to the installed entries it saw at launch, so a new install had no badge until the manager was restarted or Check Now was pressed. Nexus is not asked again for this, except for a mod from a page that was not part of the first check
+- Versions with a letter on the end, like Upgrades 1.0.6U, are read from the archive name. Before, the mod installed as "Upgrades 867 1.0.6U" with no version, next to the old Upgrades instead of replacing it. On the next start the manager renames it, takes the version and folds the older Upgrades entry into it
+
 Version 2.1.3
 FIXED
 - EPL .json Editor: after choosing to discard unsaved changes (opening another file or scanning with unsaved edits), no box took typing until the manager was minimised and shown again. The question is now asked inside the manager with Keep editing and Discard buttons, instead of a Windows dialog that took keyboard focus away from the page

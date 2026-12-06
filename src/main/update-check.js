@@ -101,6 +101,11 @@ const INSTALLABLE_EXCLUDED = new Set(['OLD_VERSION', 'DELETED', 'ARCHIVED', 'REM
 class UpdateCheck {
   constructor() {
     this._session = null;      // in-memory only, cleared when the app closes
+    // What Nexus answered this session, by mod id. Kept apart from the result
+    // so a mod installed after the check is judged against it straight away:
+    // the result is keyed by the manager's own mod ids, and a new install gets
+    // a new id, so reusing the old result showed no badge until a restart.
+    this._cache = null;        // { byId, fileLists, asked }
   }
 
   /** Newest-first comparison, tolerant of "v1.2", "1.0.0.3" and "Beta 2". */
@@ -121,38 +126,49 @@ class UpdateCheck {
    * @param {boolean} force       ignore the session result and ask again
    */
   async check(installedMods = [], appVersion = null, force = false) {
-    if (this._session && !force) return this._session;
-
     // Only ids this user actually has, plus the manager itself.
     const ids = [...new Set(installedMods.map(m => Number(m.nexusId)).filter(Boolean))];
     if (appVersion) ids.push(APP_MOD_ID);
     if (!ids.length) return { updates: {}, latest: {}, app: null, checkedAt: Date.now() };
 
-    const byId = new Map();
-    try {
-      const gameId = GAME_ID;
-      // Aliased in batches: one alias per mod id, so each filter carries a
-      // single id. Batched rather than sent as one huge document so a very
-      // large library cannot produce a query the server rejects outright.
-      for (let i = 0; i < ids.length; i += PAGE) {
-        const chunk = ids.slice(i, i + PAGE);
-        const data = await post(modsQuery(chunk, gameId), {});
-        for (const id of chunk) {
-          const n = data?.[`m${id}`]?.nodes?.[0];
-          if (n) byId.set(Number(n.modId), n);
+    // Without force, only ids not asked about yet this session go to Nexus
+    // (a mod from a new page installed since the check); usually none.
+    const fresh = force || !this._cache;
+    if (fresh) this._cache = { byId: new Map(), fileLists: new Map(), asked: new Set(), checkedAt: Date.now() };
+    const { byId, fileLists, asked } = this._cache;
+    const toAsk = ids.filter(id => !asked.has(id));
+    const answeredNow = [];
+    if (toAsk.length) {
+      try {
+        const gameId = GAME_ID;
+        // Aliased in batches: one alias per mod id, so each filter carries a
+        // single id. Batched rather than sent as one huge document so a very
+        // large library cannot produce a query the server rejects outright.
+        for (let i = 0; i < toAsk.length; i += PAGE) {
+          const chunk = toAsk.slice(i, i + PAGE);
+          const data = await post(modsQuery(chunk, gameId), {});
+          for (const id of chunk) {
+            asked.add(id);
+            const n = data?.[`m${id}`]?.nodes?.[0];
+            if (n) { byId.set(Number(n.modId), n); answeredNow.push(n); }
+          }
         }
+        this._lastError = null;
+      } catch (err) {
+        console.warn('[updates] check failed:', err.message);
+        this._lastError = err.message;
+        if (fresh) {
+          this._cache = null;
+          return { updates: {}, latest: {}, app: null, error: err.message, diagnostics: { installed: installedMods.length, withId: ids.length, answered: 0, withFiles: 0, updates: 0 } };
+        }
+        // A follow-up for a newly installed mod failed: keep judging the rest
+        // from what was already answered.
       }
-      this._lastError = null;
-    } catch (err) {
-      console.warn('[updates] check failed:', err.message);
-      this._lastError = err.message;
-      return { updates: {}, latest: {}, app: null, error: err.message, diagnostics: { installed: installedMods.length, withId: ids.length, answered: 0, withFiles: 0, updates: 0 } };
     }
 
     // Per-file versions, so a multi-file mod reports per file rather than by the
     // mod's headline version. One request for all of them.
-    const fileLists = new Map();
-    const withGame = [...byId.values()].filter(n => n.gameId).map(n => ({ modId: Number(n.modId), gameId: n.gameId }));
+    const withGame = answeredNow.filter(n => n.gameId).map(n => ({ modId: Number(n.modId), gameId: n.gameId }));
     if (withGame.length) {
       try {
         const data = await post(filesQuery(withGame), {});
@@ -234,7 +250,7 @@ class UpdateCheck {
       withFiles: fileLists.size,
       updates: Object.keys(updates).length,
     };
-    this._session = { updates, latest, app, diagnostics, checkedAt: Date.now() };
+    this._session = { updates, latest, app, diagnostics, checkedAt: this._cache.checkedAt };
     return this._session;
   }
 }
