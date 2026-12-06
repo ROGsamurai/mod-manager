@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useContext, createContext, useCallback } from 'react';
 import { useI18n } from '../i18n';
 
 /**
@@ -143,6 +143,46 @@ function NumberInput({ value, onChange, onValid, disabled, small }) {
   );
 }
 
+// ── Sprite previews ──────────────────────────────────────────────────────────
+// Images come from the asset bundle next to the open .json, read in memory by
+// the main process. Nothing is saved to disk; the cache below lives only while
+// the file is open.
+
+const SpriteCtx = createContext(null);
+const SPRITE_KEYS = new Set(['SpriteName', 'Sprite', 'CardbackSprite']);
+const isSpriteKey = k => SPRITE_KEYS.has(k) || /Sprite(Name)?$/.test(k);
+
+function SpriteThumb({ name, size = 40, w, h }) {
+  const ctx = useContext(SpriteCtx);
+  const ref = useRef(null);
+  const [img, setImg] = useState(undefined);       // undefined loading, null none, else { url }
+  const [seen, setSeen] = useState(false);
+  const width = w || size, height = h || size;
+  useEffect(() => {
+    if (!ctx?.ready || !ref.current) return undefined;
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { setSeen(true); io.disconnect(); } }, { rootMargin: '200px' });
+    io.observe(ref.current);
+    return () => io.disconnect();
+  }, [ctx?.ready]);
+  useEffect(() => {
+    if (!ctx?.ready || !seen || !name) { setImg(name ? undefined : null); return undefined; }
+    let live = true;
+    setImg(undefined);
+    ctx.get(name, Math.max(width, height) * 2).then(r => { if (live) setImg(r || null); });
+    return () => { live = false; };
+  }, [ctx?.ready, ctx?.get, seen, name, width, height]);
+  if (!ctx?.ready) return null;
+  const box = { width, height, flexShrink: 0, borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-base)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' };
+  return (
+    <span ref={ref} style={{ ...box, cursor: img ? 'zoom-in' : 'default' }} title={name || ''}
+      onClick={e => { if (img) { e.stopPropagation(); ctx.preview(name); } }}>
+      {img ? <img src={img.url} alt="" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', display: 'block' }} />
+        : img === undefined && name ? <span className="spinner" style={{ width: 12, height: 12, opacity: .6 }} />
+        : <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-4)" strokeWidth="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M3 16l5-5 4 4 3-3 6 6" /></svg>}
+    </span>
+  );
+}
+
 // ── One field ────────────────────────────────────────────────────────────────
 
 function Field({ k, value, path, onSet, onValid, showAll, options, t }) {
@@ -153,6 +193,14 @@ function Field({ k, value, path, onSet, onValid, showAll, options, t }) {
   let control;
   if (typeof value === 'boolean') control = <Switch on={value} onChange={set} disabled={locked} />;
   else if (typeof value === 'number') control = <NumberInput value={value} onChange={set} onValid={ok => onValid(path, ok)} disabled={locked} />;
+  else if (typeof value === 'string' && isSpriteKey(k) && !options?.length) {
+    control = (
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <SpriteThumb name={value} size={34} />
+        <input className="input" value={value} disabled={locked} onChange={e => set(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+      </div>
+    );
+  }
   else if (typeof value === 'string') {
     control = options?.length
       ? <select className="select" value={value} disabled={locked} onChange={e => set(e.target.value)} style={{ width: '100%' }}>
@@ -257,6 +305,7 @@ function Entry({ section, entry, index, onSet, onValid, open, onToggle, t, borde
       <button type="button" onClick={onToggle} aria-expanded={open}
         style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '12px 16px', background: 'transparent', border: 'none', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-3)" strokeWidth="2.4" aria-hidden="true" style={{ flexShrink: 0, transform: open ? 'rotate(90deg)' : 'none', transition: 'transform .15s' }}><path d="M9 6l6 6-6 6" /></svg>
+        {typeof (entry.SpriteName ?? entry.CardbackSprite) === 'string' && <SpriteThumb name={entry.SpriteName ?? entry.CardbackSprite} size={40} />}
         <span style={{ flex: 1, minWidth: 0 }}>
           <span className="truncate" style={{ display: 'block', fontSize: 14.5, fontWeight: 600 }}>{title}</span>
           {summary && <span className="truncate" style={{ display: 'block', fontSize: 12, color: 'var(--text-3)', marginTop: 1 }}>{summary}</span>}
@@ -457,6 +506,8 @@ function tableToCards(table, existing, rarities) {
 
 /** Every card of a set in one table: rarity, border, foil and its price range. */
 function CardsTable({ expansion, cards, rarities, borders, path, onSet, t, notify, fileName }) {
+  const showImgs = !!useContext(SpriteCtx)?.ready && cards.some(c => typeof c?.Sprite === 'string');
+  const cols = `${showImgs ? '34px ' : ''}44px minmax(120px, 1fr) 160px 120px 48px 150px`;
   const [q, setQ] = useState('');
   const [limit, setLimit] = useState(60);
   const [pending, setPending] = useState(null);   // { cards, problems, unknown, source } waiting for confirmation
@@ -544,11 +595,12 @@ function CardsTable({ expansion, cards, rarities, borders, path, onSet, t, notif
           : `${t('Price range: the range the game picks each card\'s market price from, worked out from its rarity, border and foil and the set\'s price settings above.')}${expansion.HasRandomFoils ? ` ${t('Random foils are on, so each card shows its normal range and, below it, its foil range.')}` : ''}`}
       </span>
       <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius)', overflow: 'hidden' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '44px minmax(120px, 1fr) 160px 120px 48px 150px', gap: 8, padding: '7px 10px', background: 'var(--bg-base)', fontSize: 11, fontWeight: 700, letterSpacing: .6, textTransform: 'uppercase', color: 'var(--text-4)' }}>
-          <span>#</span><span>{t('Name')}</span><span>{t('Rarity')}</span><span>{t('Border')}</span><span>{t('Foil')}</span><span title={t('The range the game picks this card\'s market price from. It updates as you change the card or the set\'s price settings.')}>{t('Price range')}</span>
+        <div style={{ display: 'grid', gridTemplateColumns: cols, gap: 8, padding: '7px 10px', background: 'var(--bg-base)', fontSize: 11, fontWeight: 700, letterSpacing: .6, textTransform: 'uppercase', color: 'var(--text-4)' }}>
+          {showImgs && <span />}<span>#</span><span>{t('Name')}</span><span>{t('Rarity')}</span><span>{t('Border')}</span><span>{t('Foil')}</span><span title={t('The range the game picks this card\'s market price from. It updates as you change the card or the set\'s price settings.')}>{t('Price range')}</span>
         </div>
         {rows.slice(0, limit).map(({ c, i }) => (
-          <div key={i} style={{ display: 'grid', gridTemplateColumns: '44px minmax(120px, 1fr) 160px 120px 48px 150px', gap: 8, padding: '5px 10px', alignItems: 'center', borderTop: '1px solid var(--border)' }}>
+          <div key={i} style={{ display: 'grid', gridTemplateColumns: cols, gap: 8, padding: '5px 10px', alignItems: 'center', borderTop: '1px solid var(--border)' }}>
+            {showImgs && <SpriteThumb name={c.Sprite} w={30} h={40} />}
             <span className="mono" style={{ fontSize: 12, color: 'var(--text-4)' }}>{typeof c.CardNumber === 'number' ? c.CardNumber : i}</span>
             <input className="input" value={c.Name ?? ''} onChange={e => onSet([...path, i, 'Name'], e.target.value)} style={{ padding: '5px 8px', fontSize: 13 }} />
             {'Rarity' in c
@@ -598,6 +650,12 @@ export default function EplEditor({ notify, gameFound = true }) {
   const [openIdx, setOpenIdx] = useState({});
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(null);        // 'save' | 'restore'
+  // Sprite previews: on by default, remembered on this computer.
+  const [imagesOn, setImagesOn] = useState(() => { try { return localStorage.getItem('epl.images') !== 'off'; } catch { return true; } });
+  const [imgInfo, setImgInfo] = useState(null);  // { loading } | { available, bundle, reason, error }
+  const [preview, setPreview] = useState(null);  // { name, img }
+  const imgCache = useRef(new Map());            // name@size → Promise<{url}|null>, for the open file only
+  const imgQueue = useRef({ active: 0, waiting: [] });
   const [confirmRestore, setConfirmRestore] = useState(false);
   // In-game price reset through the RTCGO Manager Bridge plugin.
   const [reset, setReset] = useState(null);      // { status, picked:Set, busy, results, error } while the panel is open
@@ -670,6 +728,47 @@ export default function EplEditor({ notify, gameFound = true }) {
   const [formKey, setFormKey] = useState(0);
   const confirmLeave = run => { if (!dirty) run(); else setLeaveAsk(() => run); };
   const open = (f) => { if (sel?.path !== f.path) confirmLeave(() => openFile(f)); };
+
+  // Load the bundle of the open file (in the main process, memory only).
+  const selPath = sel?.path || null;
+  useEffect(() => {
+    imgCache.current = new Map();
+    imgQueue.current = { active: 0, waiting: [] };
+    setPreview(null);
+    if (!imagesOn || !selPath) { setImgInfo(null); window.api.eplImagesClose?.(); return undefined; }
+    let live = true;
+    setImgInfo({ loading: true });
+    window.api.eplImagesOpen(selPath).then(r => { if (live) setImgInfo(r || { available: false }); })
+      .catch(e => { if (live) setImgInfo({ available: false, reason: 'unreadable', error: e.message }); });
+    return () => { live = false; };
+  }, [imagesOn, selPath]);
+  useEffect(() => () => { window.api.eplImagesClose?.(); }, []);
+  const toggleImages = () => setImagesOn(v => { try { localStorage.setItem('epl.images', v ? 'off' : 'on'); } catch {} return !v; });
+
+  const getSprite = useCallback((name, size) => {
+    const k = `${String(name).toLowerCase()}@${size}`;
+    const hit = imgCache.current.get(k);
+    if (hit) return hit;
+    const q = imgQueue.current, file = selPath;
+    // At most three requests in flight; the reader works through them in order.
+    const p = new Promise(resolve => {
+      const run = () => {
+        q.active++;
+        window.api.eplImage(file, name, size).catch(() => null).then(r => {
+          q.active--; resolve(r || null);
+          const next = q.waiting.shift(); if (next) next();
+        });
+      };
+      if (q.active < 3) run(); else q.waiting.push(run);
+    });
+    imgCache.current.set(k, p);
+    return p;
+  }, [selPath, imgInfo]);
+  const spriteCtx = useMemo(() => ({
+    ready: !!(imagesOn && imgInfo?.available),
+    get: getSprite,
+    preview: name => { setPreview({ name, img: undefined }); getSprite(name, 720).then(img => setPreview(p => (p?.name === name ? { name, img } : p))); },
+  }), [imagesOn, imgInfo, getSprite]);
   const openFile = async (f) => {
     const r = await window.api.eplRead(f.path);
     if (!r?.success) { notify(r?.error || t('Could not read this file'), 'error'); return; }
@@ -746,7 +845,16 @@ export default function EplEditor({ notify, gameFound = true }) {
   const topLevel = data ? Object.keys(data).filter(k => !Array.isArray(data[k]) || (data[k].every(x => typeof x === 'string'))) : [];
 
   return (
+    <SpriteCtx.Provider value={spriteCtx}>
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+      {preview && (
+        <div onClick={() => setPreview(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.7)', zIndex: 1000, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24, cursor: 'zoom-out' }}>
+          {preview.img ? <img src={preview.img.url} alt={preview.name} style={{ maxWidth: '100%', maxHeight: 'calc(100% - 40px)', objectFit: 'contain', borderRadius: 8 }} />
+            : preview.img === null ? <span style={{ color: 'var(--text-3)' }}>{t('No image')}</span>
+            : <span className="spinner" style={{ width: 22, height: 22 }} />}
+          <span className="mono" style={{ fontSize: 12.5, color: 'var(--text-2)' }}>{preview.name}{preview.img ? ` · ${preview.img.width} × ${preview.img.height}` : ''}</span>
+        </div>
+      )}
       {leaveAsk && (
         <div onClick={() => setLeaveAsk(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
           <div className="card" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}
@@ -893,8 +1001,19 @@ export default function EplEditor({ notify, gameFound = true }) {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 18, fontWeight: 700 }} className="truncate">{data.Name || sel.fileName}</div>
                     <div className="mono truncate" style={{ fontSize: 11.5, color: 'var(--text-4)', marginTop: 2 }} title={sel.rel}>{sel.rel}</div>
+                    {imagesOn && imgInfo && !imgInfo.loading && !imgInfo.available && (
+                      <div style={{ fontSize: 12, color: 'var(--text-3)', marginTop: 4 }}>
+                        {imgInfo.reason === 'no-bundle'
+                          ? tf(t, 'No images: there is no asset bundle named "{name}" next to this file.', { name: imgInfo.bundle || '' })
+                          : tf(t, 'No images: the asset bundle "{name}" could not be read.', { name: imgInfo.bundle || '' })}
+                      </div>
+                    )}
                     {sel.backup === 'outside' && <div style={{ fontSize: 12, color: 'var(--accent)', marginTop: 4 }}>{t('This file was changed in the game folder, not in the manager. Restore original puts back the version the manager had before.')}</div>}
                   </div>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={toggleImages}
+                    title={t('Shows product icons and card images from the asset bundle next to this file. They are read while the file is open and are not saved anywhere.')}>
+                    {imgInfo?.loading && <span className="spinner" style={{ width: 12, height: 12 }} />}{imagesOn ? t('Hide images') : t('Show images')}
+                  </button>
                   <button type="button" className="btn btn-ghost btn-sm" onClick={() => window.api.eplShow(sel.path)}>{t('Show in folder')}</button>
                   {isEdited(sel) && !confirmRestore && (
                     <button type="button" className="btn btn-outline-accent btn-sm" onClick={() => setConfirmRestore(true)} disabled={!!busy}>{t('Restore original')}</button>
@@ -964,5 +1083,6 @@ export default function EplEditor({ notify, gameFound = true }) {
         </div>
       </div>
     </div>
+    </SpriteCtx.Provider>
   );
 }

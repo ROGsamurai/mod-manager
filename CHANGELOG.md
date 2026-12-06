@@ -1,4 +1,7 @@
 Version 2.1.4
+NEW
+- EPL .json Editor shows images: product icons (SpriteName), card images (Sprite) and card backs, read from the asset bundle next to the open .json (the file with the same name, without .json, as EPL uses). Product and card set headers show their icon, the card table has an image column, sprite fields show a preview, and clicking any image shows it large. Only the open file's bundle is read, in the background and in memory only: nothing is saved to disk, and the memory is freed when another file is opened, images are hidden, or the editor is left. Hide images turns it off and is remembered
+
 FIXED
 - A mod installed or reinstalled after the launch update check now shows Update Available straight away. The check's answer was tied to the installed entries it saw at launch, so a new install had no badge until the manager was restarted or Check Now was pressed. Nexus is not asked again for this, except for a mod from a page that was not part of the first check
 - Versions with a letter on the end, like Upgrades 1.0.6U, are read from the archive name. Before, the mod installed as "Upgrades 867 1.0.6U" with no version, next to the old Upgrades instead of replacing it. On the next start the manager renames it, takes the version and folds the older Upgrades entry into it

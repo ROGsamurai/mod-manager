@@ -15,6 +15,7 @@ const updateCheck = require('./update-check');
 const gameDetector = require('./game-detector');
 const eplJson = require('./epl-json');
 const eplBridge = require('./epl-bridge');
+const eplImages = require('./epl-images');
 
 // Safety net: log uncaught exceptions and unhandled rejections instead of crashing.
 // Electron's default behavior shows an ugly "A JavaScript error occurred" dialog for
@@ -560,6 +561,15 @@ ipcMain.handle('epl:paste', () => { try { return { success: true, text: require(
 ipcMain.handle('epl:bridge-status', () => { try { return eplBridge.status(modManager.gamePath); } catch (e) { return { installed: false, running: false, error: e.message }; } });
 ipcMain.handle('epl:reset-prices', (_, bundleIds) => eplBridge.resetPrices(modManager.gamePath, bundleIds));
 ipcMain.handle('epl:show', (_, file) => { try { shell.showItemInFolder(file); return { success: true }; } catch (e) { return { success: false, error: e.message }; } });
+// Sprite previews from the bundle next to the open .json (memory only).
+ipcMain.handle('epl:images-open', async (_, file) => {
+  try { return await eplImages.open(eplJson._check(eplReady(), file)); }
+  catch (e) { return { available: false, reason: 'unreadable', error: e.message }; }
+});
+ipcMain.handle('epl:image', async (_, file, name, max) => {
+  try { return await eplImages.image(eplJson._check(modManager.gamePath, file), name, max); } catch { return null; }
+});
+ipcMain.handle('epl:images-close', () => eplImages.close());
 
 // Dependencies
 ipcMain.handle('mods:check-deps', () => { try { return modManager.checkDependencies(); } catch (e) { console.error('[mods:check-deps]', e); return []; } });
